@@ -11,7 +11,7 @@
 
 *Pulls the real signal out of a flood of alerts before it wakes anyone up.*
 
-🌐 Live Demo: 
+🌐 Live Demo: [undertow-dev.vercel.app](https://undertow-dev.vercel.app)
 
 </div>
 
@@ -211,16 +211,34 @@ is never the security boundary.
 | State | Zustand | Incident store (80ms SSE ingest buffer), session store |
 | UI | Tailwind CSS 3, Framer Motion 12, Recharts 3 | Design tokens, motion, drift charts |
 | CI | GitHub Actions | Eval gate on PRs, nightly eval cron |
-| Hosting | *Not configured yet — see Known Limitations* | — |
+| Hosting | Vercel (frontend) + Render (backend, worker) | See Deployment below |
 
 **Stack notes, verified against `package.json`:**
 - **Cerebras is not Llama 3.1 70B.** A code comment in `backend/lib/llm/cerebras.ts` records
   that Llama 70B is no longer served on this account; the model is `gpt-oss-120b`. There is
   also **no Cerebras SDK dependency** — the client is a raw `fetch` against their
   OpenAI-compatible endpoint.
-- **No hosting provider is installed or configured.** No `vercel.json`, no `render.yaml`, no
-  deploy config of any kind exists in the repo. Vercel/Render are a *plan*, not a fact.
 - `GEMINI_MODEL` overrides the judge model when `gemini-2.0-flash` has no quota on an account.
+
+## 🚀 Deployment
+
+Frontend on Vercel, backend + worker on Render (free tier). The worker binds `process.env.PORT`
+with a minimal health server (`backend/scripts/worker.ts`) purely so Render's free plan — which
+only offers Web Services, not Background Workers — will accept it as a healthy deploy; the port
+is otherwise unused.
+
+- **Free-tier services sleep after 15 min idle.** Both the backend and worker are kept warm with
+  external HTTP pings (UptimeRobot, 5 min interval) against `/api/incidents` and the worker's
+  health root respectively. Without this, incidents queue up unclassified until something wakes
+  the worker.
+- **`NEXTAUTH_URL`** on the backend must be the deployed frontend origin, not `localhost` — a
+  blank or missing value crashes every NextAuth route (`next-auth`'s internal `new URL()` call
+  throws on an empty string).
+- **GitHub OAuth App** callback URL points at the deployed frontend
+  (`https://<frontend>/api/auth/callback/github`); switching it from localhost breaks local
+  OAuth sign-in (credentials login is unaffected).
+- **`EVAL_URL`** repository variable must point at the deployed backend for `nightly-eval.yml` to
+  reach it.
 
 ## 📁 Project Structure
 
