@@ -17,6 +17,23 @@ jobs:
       CRON_SHARED_SECRET: ${{ secrets.CRON_SHARED_SECRET }}
 
     steps:
+      - name: Wake the free-tier instance
+        run: |
+          set -euo pipefail
+
+          if [ -z "${EVAL_URL:-}" ]; then
+            echo "::error::EVAL_URL repository variable is not set"
+            exit 1
+          fi
+
+          # Render free tier sleeps after ~15 min idle and cold-boots in 30-60s.
+          # Absorb that here so the POST below never pays the cold start.
+          curl -sS -o /dev/null \
+            -w 'warmup HTTP %{http_code} in %{time_total}s\n' \
+            --retry 5 --retry-all-errors --retry-delay 10 \
+            --max-time 120 \
+            "${EVAL_URL%/}/api/incidents"
+
       - name: POST /api/cron/eval (enqueue)
         run: |
           set -euo pipefail
@@ -33,7 +50,7 @@ jobs:
           status=$(curl -sS -X POST "${EVAL_URL%/}/api/cron/eval" \
             -H "x-cron-secret: ${CRON_SHARED_SECRET}" \
             -H "Content-Type: application/json" \
-            --max-time 30 \
+            --max-time 120 \
             -o enqueue.json -w '%{http_code}')
 
           echo "HTTP ${status}"
@@ -67,7 +84,7 @@ jobs:
           while :; do
             status=$(curl -sS "${EVAL_URL%/}/api/cron/eval/${JOB_ID}" \
               -H "x-cron-secret: ${CRON_SHARED_SECRET}" \
-              --max-time 30 \
+              --max-time 60 \
               -o poll.json -w '%{http_code}')
 
             if [ "${status}" != "200" ]; then
