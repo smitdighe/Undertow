@@ -14,10 +14,13 @@ jobs:
 
     env:
       EVAL_URL: ${{ vars.EVAL_URL }} # e.g. https://undertow.example.com
+      # Worker's own Render web service (health server on PORT). The worker,
+      # not the backend, claims EVAL jobs — if it sleeps, the job stays PENDING.
+      WORKER_URL: ${{ vars.WORKER_URL }}
       CRON_SHARED_SECRET: ${{ secrets.CRON_SHARED_SECRET }}
 
     steps:
-      - name: Wake the free-tier instance
+      - name: Wake the free-tier instances
         run: |
           set -euo pipefail
 
@@ -25,14 +28,30 @@ jobs:
             echo "::error::EVAL_URL repository variable is not set"
             exit 1
           fi
+          if [ -z "${WORKER_URL:-}" ]; then
+            echo "::error::WORKER_URL repository variable is not set (worker health URL; without it the EVAL job is never claimed)"
+            exit 1
+          fi
 
           # Render free tier sleeps after ~15 min idle and cold-boots in 30-60s.
           # Absorb that here so the POST below never pays the cold start.
           curl -sS -o /dev/null \
-            -w 'warmup HTTP %{http_code} in %{time_total}s\n' \
+            -w 'backend warmup HTTP %{http_code} in %{time_total}s\n' \
             --retry 5 --retry-all-errors --retry-delay 10 \
             --max-time 120 \
             "${EVAL_URL%/}/api/incidents"
+
+          # Worker must be up to claim the job. --fail so a dead/crashed worker
+          # (e.g. exited on missing env) fails here with a clear error instead
+          # of a 25-minute PENDING timeout.
+          if ! curl -sS --fail -o /dev/null \
+            -w 'worker warmup HTTP %{http_code} in %{time_total}s\n' \
+            --retry 5 --retry-all-errors --retry-delay 10 \
+            --max-time 120 \
+            "${WORKER_URL%/}/"; then
+            echo "::error::worker at WORKER_URL is unreachable — check its Render logs (crash / missing env)"
+            exit 1
+          fi
 
       - name: POST /api/cron/eval (enqueue)
         run: |
@@ -97,12 +116,16 @@ jobs:
             done=$(jq -r '.done' poll.json)
             echo "job ${JOB_ID}: ${job_status}"
 
+            # Keep the worker awake: Render counts only inbound HTTP as
+            # activity, so a long eval could otherwise be suspended mid-run.
+            curl -sS -o /dev/null --max-time 30 "${WORKER_URL%/}/" || true
+
             if [ "${done}" = "true" ]; then
               break
             fi
 
             if [ "$(date +%s)" -ge "${deadline}" ]; then
-              echo "::error::timed out waiting for eval job ${JOB_ID} (last status: ${job_status})"
+              echo "::error::timed out waiting for eval job ${JOB_ID} (last status: ${job_status}) — PENDING means the worker never claimed it; check worker Render logs"
               exit 1
             fi
             sleep "${interval}"
